@@ -81,10 +81,10 @@ func runInternalAction(args []string) int {
 			operationErr = server.CreateOverlayNetwork(args[1], args[2])
 		}
 	case "stack-deploy":
-		if len(args) != 3 {
+		if len(args) != 2 {
 			operationErr = fmt.Errorf("parâmetros inválidos para implantar a stack")
 		} else {
-			operationErr = server.DeployPortainerStack(args[1], args[2], cloudflareToken)
+			operationErr = server.DeployPortainerStack(args[1], cloudflareToken)
 		}
 	default:
 		operationErr = fmt.Errorf("ação interna desconhecida: %s", strings.TrimSpace(args[0]))

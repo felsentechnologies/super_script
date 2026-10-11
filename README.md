@@ -42,9 +42,9 @@ As operações que alteram o sistema solicitam privilégios de root. O painel us
 - Consultar o serviço Docker e o estado do Swarm.
 - Inicializar este servidor como manager do Docker Swarm, opcionalmente informando o endereço anunciado.
 - Criar redes overlay attachable, com subnet CIDR opcional.
-- Implantar a stack Portainer + Cloudflare Tunnel pelo submenu **Docker e Swarm → Stacks**. O formulário solicita o nome da stack, a rede overlay existente e o token do tunnel; a stack é enviada ao Docker pelo `stdin` e o token não é salvo em arquivo.
+- Implantar a stack Portainer + Cloudflare Tunnel pelo submenu **Docker e Swarm → Stacks**. O formulário solicita a rede overlay existente e o token do tunnel. O programa gera `portainer.yaml` em uma pasta temporária privada, executa `docker stack deploy -c portainer.yaml portainer` e apaga o arquivo ao terminar.
 
-A stack Portainer + Cloudflare exige um manager ativo do Swarm, uma rede overlay existente e um volume Docker externo chamado `portainer_data`. O nome inicial da stack é `portainer` e pode ser alterado no formulário.
+A stack Portainer + Cloudflare exige um manager ativo do Swarm, uma rede overlay existente e um volume Docker externo chamado `portainer_data`. O nome da stack é `portainer`.
 
 As operações de instalação e alteração são confirmadas no painel. A atualização completa de pacotes também pode reiniciar serviços.
 

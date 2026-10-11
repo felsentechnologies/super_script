@@ -38,6 +38,29 @@ func runPrivilegedWithInput(input io.Reader, name string, args ...string) error 
 	return runWithInput(input, sudo, append([]string{"--", name}, args...)...)
 }
 
+func runPrivilegedInDir(dir, name string, args ...string) error {
+	if os.Geteuid() == 0 {
+		return runInDir(dir, name, args...)
+	}
+	sudo, err := exec.LookPath("sudo")
+	if err != nil {
+		return fmt.Errorf("esta operação precisa de privilégios de root; instale sudo ou execute o programa como root")
+	}
+	return runInDir(dir, sudo, append([]string{"--", name}, args...)...)
+}
+
+func runInDir(dir, name string, args ...string) error {
+	command := exec.Command(name, args...)
+	command.Dir = dir
+	command.Stdin = os.Stdin
+	command.Stdout = os.Stdout
+	command.Stderr = os.Stderr
+	if err := command.Run(); err != nil {
+		return commandError(name, args, err)
+	}
+	return nil
+}
+
 func commandError(name string, args []string, err error) error {
 	command := strings.TrimSpace(strings.Join(append([]string{name}, args...), " "))
 	if exitErr, ok := err.(*exec.ExitError); ok {

@@ -244,7 +244,7 @@ func (m model) updateForm(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 			} else if m.formKind == formNetwork {
 				m = m.openConfirm(opCreateNetwork, "Criar esta rede overlay attachable?", values)
 			} else {
-				message := fmt.Sprintf("Implantar ou atualizar a stack %q na rede overlay %q? O token do Cloudflare será enviado ao Docker sem ser salvo em arquivo.", values[0], values[1])
+				message := fmt.Sprintf("Implantar ou atualizar a stack portainer na rede overlay %q? O token será gravado apenas no portainer.yaml temporário e removido ao final.", values[0])
 				m = m.openConfirm(opDeployStack, message, values)
 			}
 		}
@@ -355,9 +355,8 @@ func (m model) openForm(kind formKind) model {
 		}
 	case formPortainerStack:
 		m.formTitle = "Implantar stack Portainer + Cloudflare"
-		m.formHelp = "O token Cloudflare aparece enquanto você digita para facilitar a conferência e não é gravado em arquivo. A rede overlay e o volume externo portainer_data precisam existir no Swarm."
+		m.formHelp = "O token aparece enquanto você digita. O deploy usa portainer.yaml em uma pasta temporária privada, apagada ao terminar. A rede overlay e o volume portainer_data precisam existir no Swarm."
 		m.fields = []field{
-			{label: "Nome da stack", placeholder: "portainer", value: "portainer", maxLength: 63},
 			{label: "Rede overlay existente", placeholder: "ex.: proxy", maxLength: 128},
 			{label: "Token Cloudflare Tunnel", placeholder: "cole o token do tunnel", secret: true, maxLength: 4096},
 		}
@@ -404,7 +403,7 @@ func (m model) startOperation(action operation, values []string, title string, r
 	}
 	args := []string{"--internal-action", string(action)}
 	if action == opDeployStack {
-		if len(values) != 3 {
+		if len(values) != 2 {
 			m.page = pageResult
 			m.resultTitle = title
 			m.resultErr = fmt.Errorf("parâmetros inválidos para implantar a stack")
@@ -413,14 +412,14 @@ func (m model) startOperation(action operation, values []string, title string, r
 			m.returnCursor = returnCursor
 			return m, nil
 		}
-		args = append(args, values[0], values[1])
+		args = append(args, values[0])
 	} else {
 		args = append(args, values...)
 	}
 	command := exec.Command(executable, args...)
 	var stderr bytes.Buffer
 	if action == opDeployStack {
-		command.Env = withEnvironmentValue(os.Environ(), "SUPER_SERVER_CLOUDFLARED_TOKEN", values[2])
+		command.Env = withEnvironmentValue(os.Environ(), "SUPER_SERVER_CLOUDFLARED_TOKEN", values[1])
 		command.Stderr = io.MultiWriter(os.Stderr, &stderr)
 		m = m.clearSecretFields()
 		m.pendingValues = nil
@@ -432,7 +431,7 @@ func (m model) startOperation(action operation, values []string, title string, r
 	return m, tea.ExecProcess(command, func(err error) tea.Msg {
 		details := ""
 		if action == opDeployStack {
-			details = summarizeDiagnostic(stderr.String(), values[2])
+			details = summarizeDiagnostic(stderr.String(), values[1])
 		}
 		return operationFinishedMsg{title: title, err: err, details: details}
 	})

@@ -3,7 +3,9 @@ package ops
 import (
 	"fmt"
 	"net"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -231,15 +233,9 @@ func (s *Server) CreateOverlayNetwork(name, subnet string) error {
 	return runPrivileged("docker", args...)
 }
 
-func (s *Server) DeployPortainerStack(stackName, network, cloudflareToken string) error {
+func (s *Server) DeployPortainerStack(network, cloudflareToken string) (deployErr error) {
 	if s.preview {
 		return fmt.Errorf("o deploy de stacks fica disponível quando o programa roda em um servidor Linux")
-	}
-	if !networkNamePattern.MatchString(stackName) {
-		return fmt.Errorf("nome de stack inválido; use letras, números, ponto, hífen ou sublinhado")
-	}
-	if len(stackName) > 63 {
-		return fmt.Errorf("o nome da stack deve ter no máximo 63 caracteres")
 	}
 	if !networkNamePattern.MatchString(network) {
 		return fmt.Errorf("nome de rede inválido; use letras, números, ponto, hífen ou sublinhado")
@@ -273,5 +269,22 @@ func (s *Server) DeployPortainerStack(stackName, network, cloudflareToken string
 
 	compose := strings.ReplaceAll(portainerCloudflareStackCompose, "${network}", network)
 	compose = strings.ReplaceAll(compose, "${token_cloudflared}", strconv.Quote(cloudflareToken))
-	return runPrivilegedWithInput(strings.NewReader(compose), "docker", "stack", "deploy", "--compose-file", "-", stackName)
+
+	tempDir, err := os.MkdirTemp("", "super-server-stack-")
+	if err != nil {
+		return fmt.Errorf("não foi possível criar a pasta temporária privada para portainer.yaml: %w", err)
+	}
+	defer func() {
+		if cleanupErr := os.RemoveAll(tempDir); cleanupErr != nil {
+			if deployErr == nil {
+				deployErr = fmt.Errorf("a stack foi enviada, mas não foi possível remover o arquivo temporário: %w", cleanupErr)
+			} else {
+				deployErr = fmt.Errorf("%w; não foi possível remover o arquivo temporário: %v", deployErr, cleanupErr)
+			}
+		}
+	}()
+	if err := os.WriteFile(filepath.Join(tempDir, "portainer.yaml"), []byte(compose), 0o600); err != nil {
+		return fmt.Errorf("não foi possível gravar portainer.yaml temporário: %w", err)
+	}
+	return runPrivilegedInDir(tempDir, "docker", "stack", "deploy", "-c", "portainer.yaml", "portainer")
 }
