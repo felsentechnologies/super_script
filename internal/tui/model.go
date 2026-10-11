@@ -350,7 +350,7 @@ func (m model) openForm(kind formKind) model {
 		}
 	case formPortainerStack:
 		m.formTitle = "Implantar stack Portainer + Cloudflare"
-		m.formHelp = "A rede overlay informada e o volume externo portainer_data precisam existir no Swarm. O token fica oculto e não é gravado em arquivo."
+		m.formHelp = "O token Cloudflare aparece enquanto você digita para facilitar a conferência e não é gravado em arquivo. A rede overlay e o volume externo portainer_data precisam existir no Swarm."
 		m.fields = []field{
 			{label: "Nome da stack", placeholder: "portainer", value: "portainer", maxLength: 63},
 			{label: "Rede overlay existente", placeholder: "ex.: proxy", maxLength: 128},
@@ -552,9 +552,6 @@ func (m model) viewForm() string {
 		}
 		prefix := "  "
 		value := formField.value
-		if formField.secret && value != "" {
-			value = "••••••••••••"
-		}
 		if i == m.fieldIndex {
 			prefix = "› "
 			if value == "" {
