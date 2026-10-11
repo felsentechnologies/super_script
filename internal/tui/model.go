@@ -1,7 +1,9 @@
 package tui
 
 import (
+	"bytes"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"strings"
@@ -87,15 +89,17 @@ type model struct {
 	pendingAction operation
 	pendingValues []string
 
-	returnPage   page
-	returnCursor int
-	resultTitle  string
-	resultErr    error
+	returnPage    page
+	returnCursor  int
+	resultTitle   string
+	resultErr     error
+	resultDetails string
 }
 
 type operationFinishedMsg struct {
-	title string
-	err   error
+	title   string
+	err     error
+	details string
 }
 
 var (
@@ -141,6 +145,7 @@ func (m model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		m.page = pageResult
 		m.resultTitle = message.title
 		m.resultErr = message.err
+		m.resultDetails = message.details
 		m = m.clearSecretFields()
 		return m, nil
 	case tea.KeyMsg:
@@ -388,6 +393,7 @@ func (m model) startOperation(action operation, values []string, title string, r
 		m.page = pageResult
 		m.resultTitle = title
 		m.resultErr = err
+		m.resultDetails = ""
 		m.returnPage = returnTo
 		m.returnCursor = returnCursor
 		if action == opDeployStack {
@@ -402,6 +408,7 @@ func (m model) startOperation(action operation, values []string, title string, r
 			m.page = pageResult
 			m.resultTitle = title
 			m.resultErr = fmt.Errorf("parâmetros inválidos para implantar a stack")
+			m.resultDetails = ""
 			m.returnPage = returnTo
 			m.returnCursor = returnCursor
 			return m, nil
@@ -411,8 +418,10 @@ func (m model) startOperation(action operation, values []string, title string, r
 		args = append(args, values...)
 	}
 	command := exec.Command(executable, args...)
+	var stderr bytes.Buffer
 	if action == opDeployStack {
 		command.Env = withEnvironmentValue(os.Environ(), "SUPER_SERVER_CLOUDFLARED_TOKEN", values[2])
+		command.Stderr = io.MultiWriter(os.Stderr, &stderr)
 		m = m.clearSecretFields()
 		m.pendingValues = nil
 	}
@@ -421,7 +430,11 @@ func (m model) startOperation(action operation, values []string, title string, r
 	m.returnPage = returnTo
 	m.returnCursor = returnCursor
 	return m, tea.ExecProcess(command, func(err error) tea.Msg {
-		return operationFinishedMsg{title: title, err: err}
+		details := ""
+		if action == opDeployStack {
+			details = summarizeDiagnostic(stderr.String(), values[2])
+		}
+		return operationFinishedMsg{title: title, err: err, details: details}
 	})
 }
 
@@ -619,11 +632,15 @@ func (m model) viewResult() string {
 		state = badStyle.Render("A operação encontrou um erro")
 		message = m.resultErr.Error()
 	}
-	content := panelStyle.Width(minInt(76, m.width-8)).Render(strings.Join([]string{
+	resultLines := []string{
 		state,
 		titleStyle.Render(m.resultTitle),
 		lipgloss.NewStyle().Width(maxInt(24, m.width-16)).Foreground(lipgloss.Color("252")).Render(message),
-	}, "\n\n"))
+	}
+	if m.resultDetails != "" {
+		resultLines = append(resultLines, "", mutedStyle.Render("Detalhes retornados pelo Docker:"), lipgloss.NewStyle().Width(maxInt(24, m.width-16)).Foreground(lipgloss.Color("252")).Render(m.resultDetails))
+	}
+	content := panelStyle.Width(minInt(76, m.width-8)).Render(strings.Join(resultLines, "\n\n"))
 	return m.place(lipgloss.JoinVertical(lipgloss.Left,
 		m.header("Resultado", "A interface já foi restaurada."),
 		content,
@@ -729,6 +746,32 @@ func withEnvironmentValue(environment []string, name, value string) []string {
 		}
 	}
 	return append(result, prefix+value)
+}
+
+func summarizeDiagnostic(output, secret string) string {
+	output = strings.TrimSpace(output)
+	if secret != "" {
+		output = strings.ReplaceAll(output, secret, "[token oculto]")
+	}
+	if output == "" {
+		return "O comando não retornou detalhes adicionais."
+	}
+
+	lines := strings.Split(output, "\n")
+	const maxLines = 5
+	const maxRunesPerLine = 180
+	for i := range lines {
+		line := []rune(strings.TrimSpace(lines[i]))
+		if len(line) > maxRunesPerLine {
+			lines[i] = string(line[:maxRunesPerLine]) + "…"
+		} else {
+			lines[i] = string(line)
+		}
+	}
+	if len(lines) > maxLines {
+		lines = append(lines[:maxLines], "… detalhes adicionais omitidos")
+	}
+	return strings.Join(lines, "\n")
 }
 
 func maxInt(a, b int) int {
