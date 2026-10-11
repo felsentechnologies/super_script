@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"strings"
@@ -17,6 +18,7 @@ const (
 	pageHome page = iota
 	pageSystem
 	pageDocker
+	pageStacks
 	pageForm
 	pageConfirm
 	pageAbout
@@ -33,6 +35,7 @@ const (
 	opDockerStatus  operation = "docker-status"
 	opInitSwarm     operation = "swarm-init"
 	opCreateNetwork operation = "network-create"
+	opDeployStack   operation = "stack-deploy"
 )
 
 type formKind uint8
@@ -40,6 +43,7 @@ type formKind uint8
 const (
 	formSwarm formKind = iota
 	formNetwork
+	formPortainerStack
 )
 
 type field struct {
@@ -47,6 +51,8 @@ type field struct {
 	placeholder string
 	value       string
 	optional    bool
+	secret      bool
+	maxLength   int
 }
 
 type menuItem struct {
@@ -73,6 +79,7 @@ type model struct {
 	formKind   formKind
 	fields     []field
 	fieldIndex int
+	formError  string
 
 	confirmTitle  string
 	confirmText   string
@@ -134,13 +141,14 @@ func (m model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		m.page = pageResult
 		m.resultTitle = message.title
 		m.resultErr = message.err
+		m = m.clearSecretFields()
 		return m, nil
 	case tea.KeyMsg:
 		if message.String() == "ctrl+c" {
 			return m, tea.Quit
 		}
 		switch m.page {
-		case pageHome, pageSystem, pageDocker:
+		case pageHome, pageSystem, pageDocker, pageStacks:
 			return m.updateMenu(message)
 		case pageForm:
 			return m.updateForm(message)
@@ -207,20 +215,32 @@ func (m model) updateForm(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 	switch key.Type {
 	case tea.KeyEsc:
+		m = m.clearSecretFields()
 		m.goTo(m.returnPage)
 		m.cursor = m.returnCursor
 	case tea.KeyEnter, tea.KeyTab:
 		if m.fieldIndex < len(m.fields)-1 {
 			m.fieldIndex++
 		} else {
+			m.formError = ""
+			for i, formField := range m.fields {
+				if !formField.optional && strings.TrimSpace(formField.value) == "" {
+					m.fieldIndex = i
+					m.formError = "Preencha o campo \"" + formField.label + "\" para continuar."
+					return m, nil
+				}
+			}
 			values := make([]string, len(m.fields))
 			for i := range m.fields {
 				values[i] = strings.TrimSpace(m.fields[i].value)
 			}
 			if m.formKind == formSwarm {
 				m = m.openConfirm(opInitSwarm, "Inicializar o Swarm neste servidor como manager?", values)
-			} else {
+			} else if m.formKind == formNetwork {
 				m = m.openConfirm(opCreateNetwork, "Criar esta rede overlay attachable?", values)
+			} else {
+				message := fmt.Sprintf("Implantar ou atualizar a stack %q na rede overlay %q? O token do Cloudflare será enviado ao Docker sem ser salvo em arquivo.", values[0], values[1])
+				m = m.openConfirm(opDeployStack, message, values)
 			}
 		}
 	case tea.KeyShiftTab:
@@ -228,19 +248,33 @@ func (m model) updateForm(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.fieldIndex--
 		}
 	case tea.KeyBackspace:
+		m.formError = ""
 		value := []rune(m.fields[m.fieldIndex].value)
 		if len(value) > 0 {
 			m.fields[m.fieldIndex].value = string(value[:len(value)-1])
 		}
 	case tea.KeyCtrlU:
 		m.fields[m.fieldIndex].value = ""
+		m.formError = ""
 	case tea.KeyRunes:
+		m.formError = ""
 		text := strings.NewReplacer("\n", "", "\r", "").Replace(string(key.Runes))
-		if len([]rune(m.fields[m.fieldIndex].value))+len([]rune(text)) <= 128 {
+		limit := m.fields[m.fieldIndex].maxLength
+		if limit == 0 {
+			limit = 128
+		}
+		if len([]rune(m.fields[m.fieldIndex].value))+len([]rune(text)) <= limit {
 			m.fields[m.fieldIndex].value += text
 		}
 	case tea.KeySpace:
-		m.fields[m.fieldIndex].value += " "
+		m.formError = ""
+		limit := m.fields[m.fieldIndex].maxLength
+		if limit == 0 {
+			limit = 128
+		}
+		if len([]rune(m.fields[m.fieldIndex].value))+1 <= limit {
+			m.fields[m.fieldIndex].value += " "
+		}
 	}
 	return m, nil
 }
@@ -314,7 +348,16 @@ func (m model) openForm(kind formKind) model {
 			{label: "Nome da rede", placeholder: "ex.: frontend", optional: false},
 			{label: "Subnet CIDR", placeholder: "ex.: 10.20.0.0/24", optional: true},
 		}
+	case formPortainerStack:
+		m.formTitle = "Implantar stack Portainer + Cloudflare"
+		m.formHelp = "A rede overlay informada e o volume externo portainer_data precisam existir no Swarm. O token fica oculto e não é gravado em arquivo."
+		m.fields = []field{
+			{label: "Nome da stack", placeholder: "portainer", value: "portainer", maxLength: 63},
+			{label: "Rede overlay existente", placeholder: "ex.: proxy", maxLength: 128},
+			{label: "Token Cloudflare Tunnel", placeholder: "cole o token do tunnel", secret: true, maxLength: 4096},
+		}
 	}
+	m.formError = ""
 	return m
 }
 
@@ -347,11 +390,32 @@ func (m model) startOperation(action operation, values []string, title string, r
 		m.resultErr = err
 		m.returnPage = returnTo
 		m.returnCursor = returnCursor
+		if action == opDeployStack {
+			m = m.clearSecretFields()
+			m.pendingValues = nil
+		}
 		return m, nil
 	}
 	args := []string{"--internal-action", string(action)}
-	args = append(args, values...)
+	if action == opDeployStack {
+		if len(values) != 3 {
+			m.page = pageResult
+			m.resultTitle = title
+			m.resultErr = fmt.Errorf("parâmetros inválidos para implantar a stack")
+			m.returnPage = returnTo
+			m.returnCursor = returnCursor
+			return m, nil
+		}
+		args = append(args, values[0], values[1])
+	} else {
+		args = append(args, values...)
+	}
 	command := exec.Command(executable, args...)
+	if action == opDeployStack {
+		command.Env = withEnvironmentValue(os.Environ(), "SUPER_SERVER_CLOUDFLARED_TOKEN", values[2])
+		m = m.clearSecretFields()
+		m.pendingValues = nil
+	}
 	m.page = pageRunning
 	m.resultTitle = title
 	m.returnPage = returnTo
@@ -382,7 +446,13 @@ func (m model) menuItems() []menuItem {
 			{title: "Status do Docker e Swarm", description: "Consulta o serviço Docker e o estado local do Swarm.", operation: opDockerStatus},
 			{title: "Inicializar Swarm", description: "Inicializa este servidor como manager do Swarm.", form: formPointer(formSwarm)},
 			{title: "Criar rede overlay", description: "Cria uma rede attachable para serviços e containers do Swarm.", form: formPointer(formNetwork)},
+			{title: "Stacks", description: "Implante stacks Docker Swarm com formulários para preencher as variáveis.", page: pageStacks, navigate: true},
 			{title: "Voltar", description: "Retorna ao painel principal.", page: pageHome, navigate: true},
+		}
+	case pageStacks:
+		return []menuItem{
+			{title: "Portainer + Cloudflare Tunnel", description: "Solicita a rede overlay e o token do tunnel, depois implanta a stack no Swarm.", form: formPointer(formPortainerStack)},
+			{title: "Voltar", description: "Retorna ao menu Docker e Swarm.", page: pageDocker, navigate: true},
 		}
 	}
 	return nil
@@ -405,7 +475,7 @@ func (m model) View() string {
 		m.height = 12
 	}
 	switch m.page {
-	case pageHome, pageSystem, pageDocker:
+	case pageHome, pageSystem, pageDocker, pageStacks:
 		return m.viewMenu()
 	case pageForm:
 		return m.viewForm()
@@ -482,6 +552,9 @@ func (m model) viewForm() string {
 		}
 		prefix := "  "
 		value := formField.value
+		if formField.secret && value != "" {
+			value = "••••••••••••"
+		}
 		if i == m.fieldIndex {
 			prefix = "› "
 			if value == "" {
@@ -492,6 +565,9 @@ func (m model) viewForm() string {
 			value = mutedStyle.Render(formField.placeholder)
 		}
 		lines = append(lines, titleStyle.Render(label), prefix+value)
+	}
+	if m.formError != "" {
+		lines = append(lines, "", badStyle.Render(m.formError))
 	}
 	lines = append(lines, "", lipgloss.NewStyle().Width(maxInt(28, m.width-16)).Foreground(lipgloss.Color("252")).Render(m.formHelp))
 	panel := panelStyle.Width(minInt(76, m.width-8)).Render(strings.Join(lines, "\n"))
@@ -577,6 +653,8 @@ func (m model) pageTitle() string {
 		return "Manutenção do sistema"
 	case pageDocker:
 		return "Docker e Swarm"
+	case pageStacks:
+		return "Stacks Docker"
 	default:
 		return "Super Server"
 	}
@@ -590,6 +668,8 @@ func (m model) pageDescription() string {
 		return "Atualizações e informações do servidor."
 	case pageDocker:
 		return "Instalação, cluster e redes overlay."
+	case pageStacks:
+		return "Stacks prontas para implantação no Swarm."
 	default:
 		return "Ferramentas de manutenção do servidor."
 	}
@@ -627,9 +707,31 @@ func actionTitle(action operation) string {
 		return "Inicializar Swarm"
 	case opCreateNetwork:
 		return "Criar rede overlay"
+	case opDeployStack:
+		return "Implantar stack Portainer + Cloudflare"
 	default:
 		return "Operação"
 	}
+}
+
+func (m model) clearSecretFields() model {
+	for i := range m.fields {
+		if m.fields[i].secret {
+			m.fields[i].value = ""
+		}
+	}
+	return m
+}
+
+func withEnvironmentValue(environment []string, name, value string) []string {
+	prefix := name + "="
+	result := make([]string, 0, len(environment)+1)
+	for _, entry := range environment {
+		if !strings.HasPrefix(entry, prefix) {
+			result = append(result, entry)
+		}
+	}
+	return append(result, prefix+value)
 }
 
 func maxInt(a, b int) int {

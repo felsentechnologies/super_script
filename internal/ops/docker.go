@@ -5,10 +5,79 @@ import (
 	"net"
 	"os/exec"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
 var networkNamePattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]*$`)
+
+const portainerCloudflareStackCompose = `version: "3.7"
+services:
+
+## --------------------------- AGENT --------------------------- ##
+  agent:
+    image: portainer/agent:latest ## Versão Agent do Portainer
+
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - /var/lib/docker/volumes:/var/lib/docker/volumes
+
+    networks:
+      - ${network} ## Nome da rede interna
+
+    deploy:
+      mode: global
+      placement:
+        constraints: [node.platform.os == linux]
+
+## --------------------------- PORTAINER --------------------------- ##
+
+  portainer:
+    image: portainer/portainer-ce:latest ## Versão do Portainer
+    command: -H tcp://tasks.agent:9001 --tlsskipverify
+    volumes:
+      - portainer_data:/data
+
+    networks:
+      - ${network} ## Nome da rede interna
+
+    deploy:
+      mode: replicated
+      replicas: 1
+      placement:
+        constraints: [node.role == manager]
+
+## --------------------------- CLOUDFLARE --------------------------- ##
+
+  cloudflared:
+      image: cloudflare/cloudflared:latest
+      command:
+        - tunnel
+        - --no-autoupdate
+        - run
+        - --token
+        - ${token_cloudflared}
+      networks:
+        - ${network}
+      deploy:
+        replicas: 1
+        placement:
+          constraints:
+            - node.role == manager
+
+## --------------------------- VOLUMES --------------------------- ##
+volumes:
+  portainer_data:
+    external: true
+    name: portainer_data
+
+## --------------------------- NETWORKS --------------------------- ##
+
+networks:
+  ${network}: ## Nome da rede interna
+    external: true
+    name: ${network} ## Nome da rede interna
+`
 
 func (s *Server) InstallDocker() error {
 	if s.preview {
@@ -160,4 +229,49 @@ func (s *Server) CreateOverlayNetwork(name, subnet string) error {
 	}
 	args = append(args, name)
 	return runPrivileged("docker", args...)
+}
+
+func (s *Server) DeployPortainerStack(stackName, network, cloudflareToken string) error {
+	if s.preview {
+		return fmt.Errorf("o deploy de stacks fica disponível quando o programa roda em um servidor Linux")
+	}
+	if !networkNamePattern.MatchString(stackName) {
+		return fmt.Errorf("nome de stack inválido; use letras, números, ponto, hífen ou sublinhado")
+	}
+	if len(stackName) > 63 {
+		return fmt.Errorf("o nome da stack deve ter no máximo 63 caracteres")
+	}
+	if !networkNamePattern.MatchString(network) {
+		return fmt.Errorf("nome de rede inválido; use letras, números, ponto, hífen ou sublinhado")
+	}
+	cloudflareToken = strings.TrimSpace(cloudflareToken)
+	if cloudflareToken == "" {
+		return fmt.Errorf("o token do Cloudflare Tunnel é obrigatório")
+	}
+	if strings.ContainsAny(cloudflareToken, "\x00\r\n") {
+		return fmt.Errorf("o token do Cloudflare contém caracteres inválidos")
+	}
+
+	manager, err := capturePrivileged("docker", "info", "--format", "{{.Swarm.ControlAvailable}}")
+	if err != nil {
+		return fmt.Errorf("não foi possível consultar o Swarm; confirme que o Docker está instalado e em execução: %w", err)
+	}
+	if manager != "true" {
+		return fmt.Errorf("este servidor precisa estar ativo como manager do Swarm para implantar uma stack")
+	}
+
+	networkDriver, err := capturePrivileged("docker", "network", "inspect", "--format", "{{.Driver}}", network)
+	if err != nil {
+		return fmt.Errorf("não foi possível encontrar a rede Docker %q: %w", network, err)
+	}
+	if networkDriver != "overlay" {
+		return fmt.Errorf("a rede %q precisa ser do tipo overlay (tipo atual: %s)", network, networkDriver)
+	}
+	if _, err := capturePrivileged("docker", "volume", "inspect", "--format", "{{.Name}}", "portainer_data"); err != nil {
+		return fmt.Errorf("o volume externo portainer_data não existe; crie-o antes de implantar a stack: %w", err)
+	}
+
+	compose := strings.ReplaceAll(portainerCloudflareStackCompose, "${network}", network)
+	compose = strings.ReplaceAll(compose, "${token_cloudflared}", strconv.Quote(cloudflareToken))
+	return runPrivilegedWithInput(strings.NewReader(compose), "docker", "stack", "deploy", "--compose-file", "-", stackName)
 }

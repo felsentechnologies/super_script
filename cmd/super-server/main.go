@@ -47,6 +47,11 @@ func runInternalAction(args []string) int {
 		fmt.Fprintln(os.Stderr, "Ação interna não informada.")
 		return 2
 	}
+	cloudflareToken := ""
+	if args[0] == "stack-deploy" {
+		cloudflareToken = os.Getenv("SUPER_SERVER_CLOUDFLARED_TOKEN")
+		_ = os.Unsetenv("SUPER_SERVER_CLOUDFLARED_TOKEN")
+	}
 	server, err := ops.NewServer()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Não foi possível iniciar a operação: %v\n", err)
@@ -74,6 +79,12 @@ func runInternalAction(args []string) int {
 			operationErr = fmt.Errorf("parâmetros inválidos para criar a rede")
 		} else {
 			operationErr = server.CreateOverlayNetwork(args[1], args[2])
+		}
+	case "stack-deploy":
+		if len(args) != 3 {
+			operationErr = fmt.Errorf("parâmetros inválidos para implantar a stack")
+		} else {
+			operationErr = server.DeployPortainerStack(args[1], args[2], cloudflareToken)
 		}
 	default:
 		operationErr = fmt.Errorf("ação interna desconhecida: %s", strings.TrimSpace(args[0]))
