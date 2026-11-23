@@ -19,6 +19,69 @@ type Distro struct {
 	ID              string
 	IDLike          string
 	VersionCodename string
+	UbuntuCodename  string
+	DebianCodename  string
+	DebianVersion   string
+}
+
+var debianCodenames = map[string]bool{
+	"buster": true, "bullseye": true, "bookworm": true, "trixie": true, "forky": true,
+}
+
+var debianCodenameByMajor = map[string]string{
+	"10": "buster", "11": "bullseye", "12": "bookworm", "13": "trixie", "14": "forky",
+}
+
+// dockerAPTRepository resolve qual repositório oficial do Docker (ubuntu ou debian)
+// e qual codinome usar, inclusive para derivados como Linux Mint, LMDE, Pop!_OS,
+// Zorin OS, elementary OS e Raspberry Pi OS, que usam codinomes próprios.
+func (d Distro) dockerAPTRepository() (string, string, error) {
+	switch {
+	case d.ID == "ubuntu":
+		codename := firstNonEmpty(d.UbuntuCodename, d.VersionCodename)
+		return "ubuntu", codename, requireCodename("ubuntu", codename)
+	case d.ID == "debian":
+		return "debian", d.VersionCodename, requireCodename("debian", d.VersionCodename)
+	case d.likes("ubuntu"):
+		return "ubuntu", d.UbuntuCodename, requireCodename("ubuntu", d.UbuntuCodename)
+	case d.ID == "raspbian" || d.likes("debian"):
+		codename := d.DebianCodename
+		if codename == "" && debianCodenames[d.VersionCodename] {
+			codename = d.VersionCodename
+		}
+		if codename == "" {
+			major, _, _ := strings.Cut(d.DebianVersion, ".")
+			codename = debianCodenameByMajor[major]
+		}
+		return "debian", codename, requireCodename("debian", codename)
+	default:
+		return "", "", fmt.Errorf("a distribuição %s não é baseada em Debian ou Ubuntu", d.ID)
+	}
+}
+
+func (d Distro) likes(id string) bool {
+	for _, candidate := range strings.Fields(d.IDLike) {
+		if candidate == id {
+			return true
+		}
+	}
+	return false
+}
+
+func requireCodename(base, codename string) error {
+	if codename == "" {
+		return fmt.Errorf("não consegui identificar o codinome do %s base desta distribuição para configurar o repositório oficial do Docker", base)
+	}
+	return nil
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, value := range values {
+		if value != "" {
+			return value
+		}
+	}
+	return ""
 }
 
 func NewServer() (*Server, error) {
@@ -93,10 +156,17 @@ func readDistro() (Distro, error) {
 		}
 		values[key] = strings.Trim(strings.TrimSpace(value), `"'`)
 	}
+	debianVersion := ""
+	if content, err := os.ReadFile("/etc/debian_version"); err == nil {
+		debianVersion = strings.TrimSpace(string(content))
+	}
 	return Distro{
 		ID:              strings.ToLower(values["ID"]),
 		IDLike:          strings.ToLower(values["ID_LIKE"]),
-		VersionCodename: values["VERSION_CODENAME"],
+		VersionCodename: strings.ToLower(values["VERSION_CODENAME"]),
+		UbuntuCodename:  strings.ToLower(values["UBUNTU_CODENAME"]),
+		DebianCodename:  strings.ToLower(values["DEBIAN_CODENAME"]),
+		DebianVersion:   debianVersion,
 	}, nil
 }
 

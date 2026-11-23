@@ -52,10 +52,14 @@ As operações de instalação e alteração são confirmadas no painel. A atual
 
 A instalação pelo painel usa o repositório oficial do Docker nos seguintes sistemas:
 
-- Debian e Ubuntu;
+- Debian e Ubuntu, em servidores ou desktops;
+- derivados de Ubuntu, como Linux Mint, Pop!_OS, Zorin OS e elementary OS, que usam o repositório do Ubuntu base (`UBUNTU_CODENAME`);
+- derivados de Debian, como LMDE e Raspberry Pi OS, que usam o repositório do Debian base;
 - Fedora;
 - distribuições da família RHEL, como CentOS, Rocky Linux e AlmaLinux;
 - Arch Linux.
+
+Nos sistemas com APT, o painel remove pacotes que conflitam com o Docker oficial (`docker.io`, `podman-docker`, `containerd`, `runc` etc.) e recria `/etc/apt/sources.list.d/docker.list`. Ao final, o usuário que abriu o painel com `sudo` entra no grupo `docker`, para usar o Docker sem `sudo` após encerrar a sessão e entrar novamente.
 
 O painel gerencia serviços com systemd ou OpenRC. A preparação inicial reconhece mais gerenciadores de pacotes do que a instalação automática do Docker.
 
