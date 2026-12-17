@@ -18,11 +18,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	server, err := ops.NewServer()
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "Não foi possível iniciar: %v\n", err)
-		os.Exit(1)
-	}
+	server := ops.NewServer()
 	if err := tui.Run(server); err != nil {
 		fmt.Fprintf(os.Stderr, "O painel foi encerrado com erro: %v\n", err)
 		os.Exit(1)
@@ -52,11 +48,7 @@ func runInternalAction(args []string) int {
 		cloudflareToken = os.Getenv("SUPER_SERVER_CLOUDFLARED_TOKEN")
 		_ = os.Unsetenv("SUPER_SERVER_CLOUDFLARED_TOKEN")
 	}
-	server, err := ops.NewServer()
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "Não foi possível iniciar a operação: %v\n", err)
-		return 1
-	}
+	server := ops.NewServer()
 
 	var operationErr error
 	switch args[0] {
@@ -85,6 +77,12 @@ func runInternalAction(args []string) int {
 			operationErr = fmt.Errorf("parâmetros inválidos para implantar a stack")
 		} else {
 			operationErr = server.DeployPortainerStack(args[1], cloudflareToken)
+		}
+	case "portainer-redeploy":
+		if len(args) != 1 {
+			operationErr = fmt.Errorf("parâmetros inválidos para o redeploy do Portainer")
+		} else {
+			operationErr = server.RedeployPortainer()
 		}
 	default:
 		operationErr = fmt.Errorf("ação interna desconhecida: %s", strings.TrimSpace(args[0]))

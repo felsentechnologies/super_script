@@ -1,14 +1,62 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+usage() {
+  printf '%s\n' \
+    './bootstrap.sh [--build-only | --help]' \
+    '  Sem opção          Prepara o servidor, compila e abre o painel.' \
+    '  --build-only       Abre o painel com o Go já instalado.' \
+    '  -h, --help         Mostra esta ajuda.'
+}
+
+if (( $# > 1 )); then
+  printf '%s\n' 'Informe apenas uma opção.' >&2
+  usage >&2
+  exit 2
+fi
+
+if (( $# == 1 )); then
+  case "$1" in
+    --build-only) ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      printf 'Opção inválida %q.\n' "$1" >&2
+      usage >&2
+      exit 2
+      ;;
+  esac
+fi
 
 if [[ "$(uname -s)" != "Linux" ]]; then
-  echo "Este inicializador oferece suporte a servidores Linux." >&2
+  echo "Este inicializador oferece suporte a PCs e servidores Linux." >&2
   exit 1
 fi
 
-if [[ "$(id -u)" -ne 0 ]]; then
+SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
+if [[ ! -f "$SCRIPT_DIR/go.mod" || ! -f "$SCRIPT_DIR/cmd/super-server/main.go" ]]; then
+  printf '%s\n' 'Execute o inicializador na cópia do projeto que contém go.mod e cmd/super-server/main.go.' >&2
+  exit 1
+fi
+
+if [[ ! -t 0 || ! -t 1 || "${TERM:-}" == "dumb" ]]; then
+  printf '%s\n' 'O painel precisa de um terminal interativo com suporte à interface. Em conexões SSH, use ssh -t.' >&2
+  exit 1
+fi
+
+if [[ "${1:-}" == "--build-only" ]]; then
+  if ! command -v go >/dev/null 2>&1; then
+    echo "Instale Go antes de usar --build-only." >&2
+    exit 1
+  fi
+  cd -- "$SCRIPT_DIR"
+  exec go run ./cmd/super-server
+fi
+
+user_id="$(id -u)"
+if [[ "$user_id" != 0 ]]; then
   if command -v sudo >/dev/null 2>&1; then
     exec sudo -- "$SCRIPT_DIR/bootstrap.sh" "$@"
   fi
@@ -79,7 +127,7 @@ elif command -v apk >/dev/null 2>&1; then
     apk add go
   fi
 else
-  echo "Não encontrei um gerenciador de pacotes compatível (APT, DNF, YUM, Zypper, Pacman ou APK)." >&2
+  echo "Não encontrei um gerenciador de pacotes compatível (APT, DNF, YUM, Zypper, Pacman ou APK). Instale Go e execute ./bootstrap.sh --build-only." >&2
   exit 1
 fi
 
@@ -88,11 +136,8 @@ if ! command -v go >/dev/null 2>&1; then
   exit 1
 fi
 
-log "Go disponível: $(go version)"
-if [[ ! -f "$SCRIPT_DIR/go.mod" ]]; then
-  echo "Não encontrei go.mod em $SCRIPT_DIR. Execute o inicializador na cópia completa do projeto." >&2
-  exit 1
-fi
+go_version="$(go version)"
+log "Go disponível: $go_version"
 
 log "Compilando o Super Server"
 mkdir -p "$SCRIPT_DIR/bin"

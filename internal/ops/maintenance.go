@@ -9,6 +9,9 @@ func (s *Server) UpdateSystem() error {
 	if s.preview {
 		return fmt.Errorf("atualizações ficam disponíveis quando o programa roda em um servidor Linux")
 	}
+	if s.pm == "" {
+		return fmt.Errorf("não encontrei um gerenciador de pacotes compatível; faça a atualização usando as ferramentas da distribuição")
+	}
 	fmt.Printf("Gerenciador detectado: %s\n", s.pm)
 	switch s.pm {
 	case "apt-get":

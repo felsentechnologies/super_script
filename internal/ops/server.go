@@ -84,34 +84,35 @@ func firstNonEmpty(values ...string) string {
 	return ""
 }
 
-func NewServer() (*Server, error) {
+func NewServer() *Server {
 	if runtime.GOOS != "linux" {
 		return &Server{
 			distro:  Distro{ID: runtime.GOOS},
 			pm:      "preview",
 			preview: true,
-		}, nil
-	}
-	serviceManager := ""
-	if _, err := exec.LookPath("systemctl"); err == nil {
-		serviceManager = "systemd"
-	} else if _, serviceErr := exec.LookPath("rc-service"); serviceErr == nil {
-		if _, updateErr := exec.LookPath("rc-update"); updateErr == nil {
-			serviceManager = "openrc"
 		}
 	}
-	if serviceManager == "" {
-		return nil, fmt.Errorf("não encontrei systemd nem OpenRC para gerenciar serviços")
+	// O gerenciador de pacotes e o init são necessários apenas para ações
+	// administrativas específicas, não para usar um Docker já em execução.
+	distro, _ := readDistro()
+	if distro.ID == "" {
+		distro.ID = "linux"
 	}
-	distro, err := readDistro()
-	if err != nil {
-		return nil, err
+	return &Server{distro: distro, pm: detectPackageManager(), serviceManager: detectServiceManager()}
+}
+
+func detectServiceManager() string {
+	if _, err := os.Stat("/run/systemd/system"); err == nil {
+		if _, err := exec.LookPath("systemctl"); err == nil {
+			return "systemd"
+		}
 	}
-	pm := detectPackageManager()
-	if pm == "" {
-		return nil, fmt.Errorf("nenhum gerenciador de pacotes compatível foi encontrado")
+	if _, serviceErr := exec.LookPath("rc-service"); serviceErr == nil {
+		if _, updateErr := exec.LookPath("rc-update"); updateErr == nil {
+			return "openrc"
+		}
 	}
-	return &Server{distro: distro, pm: pm, serviceManager: serviceManager}, nil
+	return ""
 }
 
 func (s *Server) IsPreview() bool {
@@ -132,19 +133,11 @@ func (s *Server) enableDocker() error {
 	}
 }
 
-func (s *Server) showDockerServiceStatus() error {
-	switch s.serviceManager {
-	case "systemd":
-		return runPrivileged("systemctl", "status", "docker", "--no-pager")
-	case "openrc":
-		return runPrivileged("rc-service", "docker", "status")
-	default:
-		return fmt.Errorf("gerenciador de serviços não suportado: %s", s.serviceManager)
-	}
-}
-
 func readDistro() (Distro, error) {
 	data, err := os.ReadFile("/etc/os-release")
+	if os.IsNotExist(err) {
+		data, err = os.ReadFile("/usr/lib/os-release")
+	}
 	if err != nil {
 		return Distro{}, fmt.Errorf("não foi possível ler /etc/os-release: %w", err)
 	}

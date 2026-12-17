@@ -1,0 +1,21 @@
+name: super-server-portainer-local
+
+services:
+  proxy:
+    image: haproxy:3.2-alpine
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:9443:9443/tcp"
+    networks:
+      - portainer_overlay
+    volumes:
+      - ./portainer-local.haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+
+networks:
+  portainer_overlay:
+    external: true
+    name: ${PORTAINER_OVERLAY_NETWORK:?Informe o nome da overlay na variável PORTAINER_OVERLAY_NETWORK}

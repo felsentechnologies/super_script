@@ -31,13 +31,14 @@ const (
 type operation string
 
 const (
-	opUpdateSystem  operation = "system-update"
-	opSystemInfo    operation = "system-info"
-	opInstallDocker operation = "docker-install"
-	opDockerStatus  operation = "docker-status"
-	opInitSwarm     operation = "swarm-init"
-	opCreateNetwork operation = "network-create"
-	opDeployStack   operation = "stack-deploy"
+	opUpdateSystem      operation = "system-update"
+	opSystemInfo        operation = "system-info"
+	opInstallDocker     operation = "docker-install"
+	opDockerStatus      operation = "docker-status"
+	opInitSwarm         operation = "swarm-init"
+	opCreateNetwork     operation = "network-create"
+	opDeployStack       operation = "stack-deploy"
+	opRedeployPortainer operation = "portainer-redeploy"
 )
 
 type formKind uint8
@@ -240,11 +241,21 @@ func (m model) updateForm(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 				values[i] = strings.TrimSpace(m.fields[i].value)
 			}
 			if m.formKind == formSwarm {
-				m = m.openConfirm(opInitSwarm, "Inicializar o Swarm neste servidor como manager?", values)
+				m = m.openConfirm(opInitSwarm, "Inicializar o Swarm neste nó como manager?", values)
 			} else if m.formKind == formNetwork {
-				m = m.openConfirm(opCreateNetwork, "Criar esta rede overlay attachable?", values)
+				if err := ops.ValidateOverlaySubnet(values[1]); err != nil {
+					m.fieldIndex = 1
+					m.formError = err.Error()
+					return m, nil
+				}
+				subnet := "uma faixa escolhida pelo Docker"
+				if values[1] != "" {
+					subnet = "a faixa " + values[1]
+				}
+				message := fmt.Sprintf("Criar a rede overlay attachable %q usando %s?", values[0], subnet)
+				m = m.openConfirm(opCreateNetwork, message, values)
 			} else {
-				message := fmt.Sprintf("Implantar ou atualizar a stack portainer na rede overlay %q? O token será gravado apenas no portainer.yaml temporário e removido ao final.", values[0])
+				message := fmt.Sprintf("Implantar ou atualizar a stack portainer na rede overlay %q? O volume portainer_data será reaproveitado ou criado, e o token será armazenado como segredo do Swarm.", values[0])
 				m = m.openConfirm(opDeployStack, message, values)
 			}
 		}
@@ -344,18 +355,18 @@ func (m model) openForm(kind formKind) model {
 	switch kind {
 	case formSwarm:
 		m.formTitle = "Inicializar Swarm"
-		m.formHelp = "Informe o endereço anunciado ou deixe vazio para seleção automática do Docker."
+		m.formHelp = "Um PC sozinho pode ser manager. Deixe o IP vazio para seleção automática ou informe o IP da LAN (Wi-Fi/Ethernet), especialmente se houver VPN ou várias interfaces."
 		m.fields = []field{{label: "Endereço anunciado", placeholder: "ex.: 192.168.1.10", optional: true}}
 	case formNetwork:
 		m.formTitle = "Criar rede overlay"
-		m.formHelp = "A subnet é opcional. O Docker valida conflitos com redes já existentes."
+		m.formHelp = "Se preencher este campo, a faixa precisa estar no formato CIDR, por exemplo: 10.20.0.0/24. Não use o IP do computador nem a faixa da LAN ou da VPN. Deixe em branco para o Docker escolher."
 		m.fields = []field{
-			{label: "Nome da rede", placeholder: "ex.: frontend", optional: false},
-			{label: "Subnet CIDR", placeholder: "ex.: 10.20.0.0/24", optional: true},
+			{label: "Nome da rede", placeholder: "ex.: proxy", optional: false},
+			{label: "Faixa da overlay (CIDR)", placeholder: "ex.: 10.20.0.0/24 (ou deixe em branco)", optional: true},
 		}
 	case formPortainerStack:
 		m.formTitle = "Implantar stack Portainer + Cloudflare"
-		m.formHelp = "O token aparece enquanto você digita. O deploy usa portainer.yaml em uma pasta temporária privada, apagada ao terminar. A rede overlay e o volume portainer_data precisam existir no Swarm."
+		m.formHelp = "Use uma overlay existente e cole só o token do túnel remoto. A stack não publica portas; configure a rota e o controle de acesso no Cloudflare."
 		m.fields = []field{
 			{label: "Rede overlay existente", placeholder: "ex.: proxy", maxLength: 128},
 			{label: "Token Cloudflare Tunnel", placeholder: "cole o token do tunnel", secret: true, maxLength: 4096},
@@ -366,8 +377,10 @@ func (m model) openForm(kind formKind) model {
 }
 
 func (m model) openConfirm(action operation, message string, values []string) model {
-	m.returnPage = m.page
-	m.returnCursor = m.cursor
+	if m.page != pageForm {
+		m.returnPage = m.page
+		m.returnCursor = m.cursor
+	}
 	m.pendingAction = action
 	m.pendingValues = append([]string(nil), values...)
 	m.confirmTitle = "Confirmar operação"
@@ -417,10 +430,13 @@ func (m model) startOperation(action operation, values []string, title string, r
 		args = append(args, values...)
 	}
 	command := exec.Command(executable, args...)
-	var stderr bytes.Buffer
+	var stdout, stderr bytes.Buffer
+	command.Stderr = io.MultiWriter(os.Stderr, &stderr)
+	if action == opDockerStatus || action == opDeployStack || action == opRedeployPortainer || action == opCreateNetwork {
+		command.Stdout = io.MultiWriter(os.Stdout, &stdout)
+	}
 	if action == opDeployStack {
 		command.Env = withEnvironmentValue(os.Environ(), "SUPER_SERVER_CLOUDFLARED_TOKEN", values[1])
-		command.Stderr = io.MultiWriter(os.Stderr, &stderr)
 		m = m.clearSecretFields()
 		m.pendingValues = nil
 	}
@@ -429,11 +445,15 @@ func (m model) startOperation(action operation, values []string, title string, r
 	m.returnPage = returnTo
 	m.returnCursor = returnCursor
 	return m, tea.ExecProcess(command, func(err error) tea.Msg {
-		details := ""
-		if action == opDeployStack {
-			details = summarizeDiagnostic(stderr.String(), values[1])
+		output := stdout.String()
+		if err != nil {
+			output = stderr.String()
 		}
-		return operationFinishedMsg{title: title, err: err, details: details}
+		secret := ""
+		if action == opDeployStack {
+			secret = values[1]
+		}
+		return operationFinishedMsg{title: title, err: err, details: summarizeDiagnostic(output, secret)}
 	})
 }
 
@@ -455,15 +475,21 @@ func (m model) menuItems() []menuItem {
 	case pageDocker:
 		return []menuItem{
 			{title: "Instalar / configurar Docker", description: "Instala Docker quando necessário e habilita o serviço.", operation: opInstallDocker, confirm: "O Docker será instalado, se necessário, e habilitado para iniciar com o sistema. Continuar?"},
-			{title: "Status do Docker e Swarm", description: "Consulta o serviço Docker e o estado local do Swarm.", operation: opDockerStatus},
+			{title: "Status do Docker e Swarm", description: "Verifica o acesso ao Docker Engine, o estado do Swarm e se o nó é manager.", operation: opDockerStatus},
 			{title: "Inicializar Swarm", description: "Inicializa este servidor como manager do Swarm.", form: formPointer(formSwarm)},
-			{title: "Criar rede overlay", description: "Cria uma rede attachable para serviços e containers do Swarm.", form: formPointer(formNetwork)},
-			{title: "Stacks", description: "Implante stacks Docker Swarm com formulários para preencher as variáveis.", page: pageStacks, navigate: true},
+			{title: "Criar rede overlay", description: "Em um manager ativo, cria uma rede attachable para serviços e containers do Swarm.", form: formPointer(formNetwork)},
+			{title: "Stacks", description: "Implante stacks no Docker Swarm e faça o redeploy do Portainer.", page: pageStacks, navigate: true},
 			{title: "Voltar", description: "Retorna ao painel principal.", page: pageHome, navigate: true},
 		}
 	case pageStacks:
 		return []menuItem{
-			{title: "Portainer + Cloudflare Tunnel", description: "Solicita a rede overlay e o token do tunnel, depois implanta a stack no Swarm.", form: formPointer(formPortainerStack)},
+			{title: "Portainer + Cloudflare Tunnel", description: "Implanta no Swarm sem publicar portas locais; requer uma overlay e um token de túnel remoto.", form: formPointer(formPortainerStack)},
+			{
+				title:       "Redeploy do Portainer",
+				description: "Recria apenas as tarefas do Portainer com a configuração atual do Swarm.",
+				operation:   opRedeployPortainer,
+				confirm:     "Fazer o redeploy do Portainer com a configuração atual? O painel do Portainer pode ficar indisponível durante a operação.",
+			},
 			{title: "Voltar", description: "Retorna ao menu Docker e Swarm.", page: pageDocker, navigate: true},
 		}
 	}
@@ -475,6 +501,8 @@ func formPointer(kind formKind) *formKind {
 }
 
 func (m *model) goTo(target page) {
+	m.fields = nil
+	m.pendingValues = nil
 	m.page = target
 	m.cursor = 0
 }
@@ -564,6 +592,9 @@ func (m model) viewForm() string {
 		}
 		prefix := "  "
 		value := formField.value
+		if formField.secret && value != "" {
+			value = strings.Repeat("•", minInt(16, len([]rune(value))))
+		}
 		if i == m.fieldIndex {
 			prefix = "› "
 			if value == "" {
@@ -576,7 +607,7 @@ func (m model) viewForm() string {
 		lines = append(lines, titleStyle.Render(label), prefix+value)
 	}
 	if m.formError != "" {
-		lines = append(lines, "", badStyle.Render(m.formError))
+		lines = append(lines, "", badStyle.Width(maxInt(28, m.width-16)).Render(m.formError))
 	}
 	lines = append(lines, "", lipgloss.NewStyle().Width(maxInt(28, m.width-16)).Foreground(lipgloss.Color("252")).Render(m.formHelp))
 	panel := panelStyle.Width(minInt(76, m.width-8)).Render(strings.Join(lines, "\n"))
@@ -637,7 +668,7 @@ func (m model) viewResult() string {
 		lipgloss.NewStyle().Width(maxInt(24, m.width-16)).Foreground(lipgloss.Color("252")).Render(message),
 	}
 	if m.resultDetails != "" {
-		resultLines = append(resultLines, "", mutedStyle.Render("Detalhes retornados pelo Docker:"), lipgloss.NewStyle().Width(maxInt(24, m.width-16)).Foreground(lipgloss.Color("252")).Render(m.resultDetails))
+		resultLines = append(resultLines, "", mutedStyle.Render("Detalhes da operação:"), lipgloss.NewStyle().Width(maxInt(24, m.width-16)).Foreground(lipgloss.Color("252")).Render(m.resultDetails))
 	}
 	content := panelStyle.Width(minInt(76, m.width-8)).Render(strings.Join(resultLines, "\n\n"))
 	return m.place(lipgloss.JoinVertical(lipgloss.Left,
@@ -653,7 +684,7 @@ func (m model) header(title, subtitle string) string {
 	if m.server.IsPreview() {
 		lines = append(lines, warnStyle.Render("MODO VISUAL · ações do servidor desativadas no macOS"))
 	} else {
-		lines = append(lines, goodStyle.Render("SERVIDOR LINUX · operações habilitadas"))
+		lines = append(lines, goodStyle.Render("LINUX · operações habilitadas"))
 	}
 	return lipgloss.JoinVertical(lipgloss.Left, lines...)
 }
@@ -722,6 +753,8 @@ func actionTitle(action operation) string {
 		return "Criar rede overlay"
 	case opDeployStack:
 		return "Implantar stack Portainer + Cloudflare"
+	case opRedeployPortainer:
+		return "Redeploy do Portainer"
 	default:
 		return "Operação"
 	}
@@ -753,7 +786,7 @@ func summarizeDiagnostic(output, secret string) string {
 		output = strings.ReplaceAll(output, secret, "[token oculto]")
 	}
 	if output == "" {
-		return "O comando não retornou detalhes adicionais."
+		return ""
 	}
 
 	lines := strings.Split(output, "\n")
